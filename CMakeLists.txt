@@ -1,5 +1,5 @@
 #[[
-  Copyright (C) 2017 Smirnov Vladimir mapron1@gmail.com
+  Copyright (C) 2017-2024 Smirnov Vladimir mapron1@gmail.com
   Source code licensed under the Apache License, Version 2.0 (the "License");
   You may not use this file except in compliance with the License.
   You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0 or in file COPYING-APACHE-2.0.txt
@@ -11,139 +11,73 @@
   limitations under the License.h
 #]]
 
-cmake_minimum_required(VERSION 3.5)
+cmake_minimum_required(VERSION 3.24)
 project(Wuild)
 
 # main paths.
 set(NINJA_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/ninja/src)
-set(ZLIB_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/zlib)
-set(LZ4_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/lz4-1.7.3)
-set(LZ4_STREAM_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/lz4_stream)
-set(ZSTD_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/zstd/lib)
-set(JSON_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/json)
+set(MERNEL_ROOT ${CMAKE_CURRENT_LIST_DIR}/ext/mernel)
+set(CMAKE_MODULE_PATH ${CMAKE_CURRENT_LIST_DIR}/cmake ${MERNEL_ROOT}/cmake)
+set(srcRoot ${CMAKE_CURRENT_LIST_DIR}/src)
 
 #configure options
-option( WARNING_AS_ERROR "" ON )
-option( USE_ZLIB_COMPRESSION "" ON )
-option( USE_LZ4_COMPRESSION "" ON )
-option( USE_ZSTD_COMPRESSION "" ON )
-option( USE_SYSTEM_ZLIB "Use system zlib library." ON )
-option( USE_BOOST "" OFF )
-SET( BOOST_INCLUDEDIR "" CACHE PATH "Boost path to includes")
-SET( BOOST_LIBRARYDIR "" CACHE PATH "Boost path to compiled libs")
+option( WARNING_AS_ERROR "" OFF )
+option( WUILD_ENABLE_PROXY "" OFF )
+set(DISABLE_STATIC_CHECKS TRUE)
 
 #platform configuration.
-set(CMAKE_CXX_STANDARD 14)
+set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+
+include(utils)
+include(targets)
+
+if (WIN32)
+	add_definitions(-DNOMINMAX -D_UNICODE -DUNICODE -D_SCL_SECURE_NO_WARNINGS -D_USE_MATH_DEFINES)
+endif()
+
 if (MSVC)
-	set(USE_SYSTEM_ZLIB OFF)
-	add_definitions(-D_CRT_SECURE_NO_WARNINGS -DNOMINMAX /wd4267 /wd4244)
+	add_definitions(-D_CRT_SECURE_NO_WARNINGS -D_HAS_STD_BYTE=0)
+	add_compile_options(/wd4267 /wd4244 /Zc:__cplusplus)
+else()
+	add_compile_options(-Wall -Wno-error=sign-compare)
 endif()
-
-if (USE_BOOST)
-   find_package(Boost REQUIRED system filesystem REQUIRED)
-   set(BOOST_DEFINITIONS -DHAS_BOOST=1)
-endif()
-
-set(sys_deps)
 
 if ( WIN32)
-	list(APPEND sys_deps ws2_32.lib)
+	set(CMAKE_EXE_LINKER_FLAGS    "${CMAKE_EXE_LINKER_FLAGS} ws2_32.lib")
+	set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} ws2_32.lib")
 else()
-	list(APPEND sys_deps -lpthread)
+	set(CMAKE_EXE_LINKER_FLAGS    "${CMAKE_EXE_LINKER_FLAGS} -lpthread")
+	set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -lpthread")
+endif()
+if (APPLE)
+	set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -stdlib=libc++")
+	set(CMAKE_EXE_LINKER_FLAGS    "${CMAKE_EXE_LINKER_FLAGS} -stdlib=libc++")
+	set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -stdlib=libc++")
 endif()
 
 if (WARNING_AS_ERROR)
 	if (MSVC)
 		add_compile_options(/WX) #warning as error.
 	else()
-		add_compile_options(-Werror -Wall -Wno-error=sign-compare)
+		add_compile_options(-Werror)
 	endif()
 endif()
 
-if (APPLE)
-	list(APPEND sys_deps -stdlib=libc++ -lc++)
-	add_definitions(-D_LIBCPP_ENABLE_CXX17_REMOVED_AUTO_PTR)
-endif()
 
-if (NOT BOOST_LIBRARYDIR)
-	if ("${CMAKE_CXX_COMPILER_ID}" STREQUAL "Clang")
-		list(APPEND sys_deps  -lc++experimental)  # Libc++experimental.a may not always be available, even when libc++ is already installed
-	else()
-		if (NOT MSVC)
-			list(APPEND sys_deps  -lstdc++fs)
-		endif()
-	endif()
-endif()
+#[[
+########## Mernel ##########
+#]]
+set(MERNEL_BUILD_SHARED OFF)
+set(MERNEL_PLATFORM_ONLY ON)
+include(ext/mernel/mernel_thirdparty.cmake)
+include(ext/mernel/mernel.cmake)
 
-# function for target declaration.
-function(AddTarget)
-	set(options APP)
-	set(oneValueArgs NAME ROOT SUBDIR)
-	set(multiValueArgs CSRC INCLUDES DEPS EXCLUDE OPTIONS DEFINES)
-	cmake_parse_arguments(AddTarget "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN} )
-	set(_sources)
-	if (NOT AddTarget_ROOT)
-		set(AddTarget_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/${AddTarget_SUBDIR}${AddTarget_NAME})
-	endif()
-	foreach (csrc ${AddTarget_CSRC})
-		file(GLOB src ${AddTarget_ROOT}/${csrc})
-		list(APPEND _sources ${src})
-	endforeach()
-	foreach (excl ${AddTarget_EXCLUDE})
-		list(REMOVE_ITEM _sources ${AddTarget_ROOT}/${excl})
-	endforeach()
-	if (AddTarget_APP)
-		add_executable(${AddTarget_NAME} ${_sources})
-	else()
-		add_library(${AddTarget_NAME} STATIC ${_sources})
-	endif()
-	foreach (inc ${AddTarget_INCLUDES})
-		target_include_directories(${AddTarget_NAME} PRIVATE ${inc})
-	endforeach()
-	target_include_directories(${AddTarget_NAME} INTERFACE ${AddTarget_ROOT})
-	foreach (dep ${AddTarget_DEPS})
-		target_link_libraries(${AddTarget_NAME} PRIVATE ${dep})
-	endforeach()
-	foreach (opt ${AddTarget_OPTIONS})
-		target_compile_options(${AddTarget_NAME} PRIVATE ${opt})
-	endforeach()
-	foreach (opt ${AddTarget_DEFINES})
-		target_compile_definitions(${AddTarget_NAME} PRIVATE ${opt})
-	endforeach()
-endfunction()
-
-# Compression targets
-if (USE_ZLIB_COMPRESSION)
-	if (USE_SYSTEM_ZLIB)
-		list(APPEND COMPRESSION_LIBS -lz)
-	else()
-		AddTarget(NAME zlib_static ROOT ${ZLIB_ROOT}/ CSRC *.c)
-		list(APPEND COMPRESSION_LIBS zlib_static)
-		target_compile_options(zlib_static PRIVATE  /wd4996)
-	endif()
-	list(APPEND COMPRESSION_DEFINES -DUSE_ZLIB)
-endif()
-if (USE_LZ4_COMPRESSION)
-	AddTarget(NAME lz4_static ROOT ${LZ4_ROOT}/ CSRC *.c)
-	AddTarget(NAME lz4_stream ROOT ${LZ4_STREAM_ROOT}/ CSRC *.cpp DEPS lz4_static)
-	list(APPEND COMPRESSION_LIBS lz4_stream lz4_static)
-	list(APPEND COMPRESSION_DEFINES -DUSE_LZ4)
-endif()
-
-if (USE_ZSTD_COMPRESSION)
-	AddTarget(NAME zstd_static ROOT ${ZSTD_ROOT}/ CSRC common/*.c compress/*.c  decompress/*.c
-		INCLUDES ${ZSTD_ROOT}/ ${ZSTD_ROOT}/common/
-		)
-	list(APPEND COMPRESSION_LIBS zstd_static)
-	list(APPEND COMPRESSION_DEFINES -DUSE_ZSTD)
-endif()
 
 # Source code targets.
 set(ninja_lib_src
-  #  browse.cc
-	build.cc
+	## build.cc
 	build_log.cc
 	clean.cc
 	clparser.cc
@@ -162,8 +96,8 @@ set(ninja_lib_src
 	line_printer.cc
 	manifest_parser.cc
 	metrics.cc
+	## ninja.cc
 	state.cc
-  #  subprocess-posix.cc
 	util.cc
 	version.cc
 	string_piece_util.cc
@@ -179,93 +113,87 @@ else()
 	set(ninja_subprocess_src subprocess-posix.cc )
 endif()
 
-AddTarget(NAME ninja_subprocess ROOT ${NINJA_ROOT}/ CSRC ${ninja_subprocess_src}
-	)
-AddTarget(NAME ninja_lib ROOT ${NINJA_ROOT}/ CSRC ${ninja_lib_src} *.h
-	EXCLUDE remote_executor_impl.h
-	DEPS ninja_subprocess
-	)
+
+AddTarget(TYPE static NAME ninja_lib SOURCE_DIR ${NINJA_ROOT}/ SKIP_GLOB EXTRA_GLOB ${ninja_lib_src} ${ninja_subprocess_src} *.h)
 if (MSVC)
 	target_compile_options(ninja_lib PRIVATE /wd4091 /wd4800 /wd4996)
 endif()
 
-AddTarget(NAME Platform CSRC *.cpp *.h
-	INCLUDES
-	${BOOST_INCLUDEDIR}
-	DEFINES
-	 ${BOOST_DEFINITIONS} ${COMPRESSION_DEFINES}
-	DEPS
-	${COMPRESSION_LIBS}
-	${Boost_FILESYSTEM_LIBRARY}
-	${Boost_SYSTEM_LIBRARY}
+AddTarget(TYPE static NAME Platform SOURCE_DIR ${srcRoot}/Platform EXPORT_INCLUDES
+	LINK_LIBRARIES MernelPlatform
 	)
 
-AddTarget(NAME Configs CSRC *.cpp *.h
-	DEPS Platform)
+AddTarget(TYPE static NAME Configs SOURCE_DIR ${srcRoot}/Configs EXPORT_INCLUDES
+	LINK_LIBRARIES Platform MernelPlatform)
 
-AddTarget(NAME ToolExecutionInterface CSRC *.cpp *.h
-	DEPS Configs Platform)
+AddTarget(TYPE static NAME ToolExecutionInterface SOURCE_DIR ${srcRoot}/ToolExecutionInterface EXPORT_INCLUDES
+	LINK_LIBRARIES Configs Platform MernelPlatform)
 
-AddTarget(NAME Coordinator SUBDIR Modules/ CSRC *.cpp *.h
-	DEPS Configs Platform ToolExecutionInterface
+AddTarget(TYPE static NAME Coordinator SOURCE_DIR ${srcRoot}/Modules/Coordinator EXPORT_INCLUDES
+	LINK_LIBRARIES Configs Platform MernelPlatform ToolExecutionInterface
 	)
 
-AddTarget(NAME CoordinatorStatus SUBDIR Modules/ CSRC *.cpp *.h
-	INCLUDES ${JSON_ROOT}
+AddTarget(TYPE static NAME RemoteTool SOURCE_DIR ${srcRoot}/Modules/RemoteTool EXPORT_INCLUDES
+	LINK_LIBRARIES Configs Platform MernelPlatform ToolExecutionInterface Coordinator
 	)
 
-AddTarget(NAME RemoteTool SUBDIR Modules/ CSRC *.cpp *.h
-	DEPS Configs Platform ToolExecutionInterface Coordinator
+AddTarget(TYPE static NAME ToolProxy SOURCE_DIR ${srcRoot}/Modules/ToolProxy EXPORT_INCLUDES
+	LINK_LIBRARIES Configs Platform MernelPlatform ToolExecutionInterface RemoteTool Coordinator
 	)
 
-AddTarget(NAME ToolProxy SUBDIR Modules/ CSRC *.cpp *.h
-	DEPS Configs Platform ToolExecutionInterface RemoteTool Coordinator
+AddTarget(TYPE static NAME InvocationTool SOURCE_DIR ${srcRoot}/Modules/InvocationTool EXPORT_INCLUDES
+	LINK_LIBRARIES Configs Platform MernelPlatform ToolExecutionInterface
+	)
+AddTarget(TYPE static NAME VersionChecker SOURCE_DIR ${srcRoot}/Modules/VersionChecker EXPORT_INCLUDES
+	LINK_LIBRARIES Configs Platform MernelPlatform ToolExecutionInterface
+	)
+AddTarget(TYPE static NAME LocalExecutor SOURCE_DIR ${srcRoot}/Modules/LocalExecutor EXPORT_INCLUDES
+	LINK_LIBRARIES ninja_lib Configs Platform MernelPlatform InvocationTool ToolExecutionInterface
+	INCLUDES ${NINJA_ROOT}/
 	)
 
-AddTarget(NAME InvocationRewriter SUBDIR Modules/ CSRC *.cpp *.h
-	DEPS Configs Platform ToolExecutionInterface
-	)
-AddTarget(NAME VersionChecker SUBDIR Modules/ CSRC *.cpp *.h
-	DEPS Configs Platform ToolExecutionInterface
-	)
-AddTarget(NAME LocalExecutor SUBDIR Modules/  CSRC *.cpp *.h
-	DEPS ninja_subprocess Configs Platform InvocationRewriter ToolExecutionInterface
-	)
-
-AddTarget(NAME ConfiguredApplication CSRC *.cpp *.h
-	DEPS Configs Platform
+AddTarget(TYPE static NAME ConfiguredApplication SOURCE_DIR ${srcRoot}/ConfiguredApplication EXPORT_INCLUDES
+	LINK_LIBRARIES Configs Platform MernelPlatform
 	)
 
 set(main_deps
-	ConfiguredApplication Configs VersionChecker LocalExecutor InvocationRewriter ToolExecutionInterface ToolProxy RemoteTool Coordinator Platform ninja_subprocess ninja_lib
+	ConfiguredApplication Configs VersionChecker LocalExecutor InvocationTool ToolExecutionInterface ToolProxy RemoteTool Coordinator Platform MernelPlatform
 	)
 
-foreach (testname AllConfigs Balancer Compiler Coordinator Inflate Networking ToolServer )
-	AddTarget(APP NAME Test${testname} ROOT ${CMAKE_CURRENT_SOURCE_DIR}/TestsManual/
-		CSRC Test${testname}.cpp *.h TestUtils.cpp
-		DEPS ${main_deps} ${sys_deps}
+AddTarget(TYPE static NAME TestUtil SOURCE_DIR ${srcRoot}/TestUtil/ EXPORT_INCLUDES
+	LINK_LIBRARIES ${main_deps}
+	)
+
+foreach (testname AllConfigs Balancer Compiler Coordinator Inflate Networking ToolServer CommandLine)
+	AddTarget(TYPE app_console NAME Test${testname} SOURCE_DIR ${srcRoot}/TestsManual
+		SKIP_GLOB EXTRA_GLOB Test${testname}.cpp
+		LINK_LIBRARIES ${main_deps} TestUtil
+		SKIP_INSTALL
 		)
 endforeach()
 foreach (benchname NetworkClient NetworkServer)
-	AddTarget(APP NAME Benchmark${benchname} ROOT ${CMAKE_CURRENT_SOURCE_DIR}/Benchmarks/
-		CSRC Benchmark${benchname}.cpp *.h BenchmarkUtils.cpp
-		DEPS ${main_deps} ${sys_deps}
+	AddTarget(TYPE app_console NAME Benchmark${benchname} SOURCE_DIR ${srcRoot}/Benchmarks
+		SKIP_GLOB EXTRA_GLOB Benchmark${benchname}.cpp *.h BenchmarkUtils.cpp
+		LINK_LIBRARIES ${main_deps}
+		SKIP_INSTALL
 		)
 endforeach()
 
-foreach (appname Coordinator ToolServer Proxy ProxyClient ToolExecutor)
-	AddTarget(APP NAME Wuild${appname} ROOT ${CMAKE_CURRENT_SOURCE_DIR}/
-		CSRC Wuild${appname}.cpp
-		DEPS ${main_deps} ${sys_deps}
+foreach (appname Coordinator CoordinatorStatus ToolExecutor ToolServer ToolServerStatus)
+	AddTarget(TYPE app_console NAME Wuild${appname} SOURCE_DIR ${srcRoot}/Apps/${appname}/
+		LINK_LIBRARIES ${main_deps}
 		)
 endforeach()
+if (WUILD_ENABLE_PROXY)
+	foreach (appname Proxy ProxyClient)
+		AddTarget(TYPE app_console NAME Wuild${appname} SOURCE_DIR ${srcRoot}/Apps/${appname}/
+			LINK_LIBRARIES ${main_deps}
+			)
+	endforeach()
+endif()
 
-AddTarget(APP NAME WuildCoordinatorStatus ROOT ${CMAKE_CURRENT_SOURCE_DIR}/
-	CSRC WuildCoordinatorStatus.cpp
-	DEPS ${main_deps} ${sys_deps} CoordinatorStatus
-	)
-
-AddTarget(APP NAME WuildNinja ROOT ${NINJA_ROOT}/
-	CSRC ninja.cc remote_executor_impl.* state_rewrite.*
-	DEPS ${main_deps} ninja_subprocess ${sys_deps}
+AddTarget(TYPE app_console NAME WuildNinja SOURCE_DIR ${srcRoot}/Apps/Ninja/
+	EXTRA_SOURCES ${NINJA_ROOT}/ninja.cc ${NINJA_ROOT}/build.cc
+	LINK_LIBRARIES ${main_deps}
+	INCLUDES ${srcRoot}/Apps/Ninja/ ${NINJA_ROOT}/
 	)
